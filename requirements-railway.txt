@@ -1,7 +1,9 @@
 # Railway deployment requirements (Linux compatible)
-# Note: MLX is macOS-only, so this deployment runs dashboard in monitor mode
+# Uses PyTorch for RL training (MLX is macOS-only)
 
-# Core (skip MLX - macOS only)
+# Core ML (PyTorch CPU for x86)
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch>=2.0.0
 numpy>=1.24.0
 safetensors>=0.4.0
 

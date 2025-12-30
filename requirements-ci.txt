@@ -1,0 +1,15 @@
+# GitHub Actions CI requirements (Linux x86_64)
+# Uses PyTorch CPU-only for smaller download (~200MB vs ~2GB)
+
+# Core ML (PyTorch CPU-only)
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch>=2.0.0
+numpy>=1.24.0
+safetensors>=0.4.0
+
+# Web/API
+aiohttp>=3.9.0
+websockets>=12.0
+
+# Utils
+python-dotenv>=1.0.0

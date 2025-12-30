@@ -1,0 +1,166 @@
+name: RL Training & Validation
+
+on:
+  push:
+    branches: [main, claude/*]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      training_steps:
+        description: 'Number of simulated training steps'
+        required: false
+        default: '1024'
+      save_model:
+        description: 'Save trained model to LFS'
+        required: false
+        default: 'false'
+        type: boolean
+
+jobs:
+  validate-torch:
+    name: Validate PyTorch RL Backend
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements-ci.txt
+
+      - name: Verify PyTorch backend detection
+        run: |
+          python -c "
+          from strategies import _detect_rl_backend
+          backend = _detect_rl_backend()
+          print(f'Detected RL backend: {backend}')
+          assert backend == 'torch', f'Expected torch, got {backend}'
+          "
+
+      - name: Test model creation and forward pass
+        run: |
+          python -c "
+          import torch
+          import numpy as np
+          from strategies.rl_torch import RLStrategy, Actor, Critic
+
+          # Test network creation
+          actor = Actor(input_dim=18, hidden_size=128, output_dim=3)
+          critic = Critic(input_dim=18, hidden_size=128)
+
+          # Count parameters
+          actor_params = sum(p.numel() for p in actor.parameters())
+          critic_params = sum(p.numel() for p in critic.parameters())
+          print(f'Actor params: {actor_params:,}')
+          print(f'Critic params: {critic_params:,}')
+          print(f'Total params: {actor_params + critic_params:,}')
+
+          # Test forward pass
+          x = torch.randn(1, 18)
+          probs = actor(x)
+          value = critic(x)
+
+          print(f'Action probs shape: {probs.shape}')
+          print(f'Value shape: {value.shape}')
+
+          assert probs.shape == (1, 3), f'Bad probs shape: {probs.shape}'
+          assert value.shape == (1, 1), f'Bad value shape: {value.shape}'
+          assert torch.allclose(probs.sum(), torch.tensor(1.0), atol=1e-5), 'Probs should sum to 1'
+
+          print('Forward pass test PASSED')
+          "
+
+      - name: Test save/load functionality
+        run: |
+          python -c "
+          import os
+          import tempfile
+          from strategies.rl_torch import RLStrategy
+
+          # Create strategy
+          strategy = RLStrategy()
+          strategy.reward_mean = 0.5
+          strategy.reward_std = 2.0
+          strategy.reward_count = 100
+
+          # Save
+          with tempfile.TemporaryDirectory() as tmpdir:
+              path = os.path.join(tmpdir, 'test_model.npz')
+              strategy.save(path)
+              print(f'Saved model to {tmpdir}')
+              print(f'Files: {os.listdir(tmpdir)}')
+
+              # Create new strategy and load
+              strategy2 = RLStrategy()
+              strategy2.load(path)
+
+              # Verify stats loaded correctly
+              assert abs(strategy2.reward_mean - 0.5) < 1e-6
+              assert abs(strategy2.reward_std - 2.0) < 1e-6
+              assert strategy2.reward_count == 100
+
+          print('Save/load test PASSED')
+          "
+
+  simulated-training:
+    name: Simulated Training Run
+    runs-on: ubuntu-latest
+    needs: validate-torch
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements-ci.txt
+
+      - name: Run simulated training
+        run: |
+          python scripts/simulated_training.py \
+            --steps ${{ github.event.inputs.training_steps || '1024' }} \
+            --output training_results.db
+
+      - name: Upload training database
+        uses: actions/upload-artifact@v4
+        with:
+          name: training-results
+          path: training_results.db
+          retention-days: 30
+
+      - name: Configure Git LFS
+        if: ${{ github.event.inputs.save_model == 'true' }}
+        run: |
+          git lfs install
+          git lfs track "*.db"
+          git lfs track "*.sqlite"
+
+      - name: Commit model to LFS
+        if: ${{ github.event.inputs.save_model == 'true' && github.event_name == 'workflow_dispatch' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add training_results.db
+          git add .gitattributes
+          git commit -m "Add training results from CI run" || echo "No changes to commit"
+          git push || echo "Push failed - may need permissions"
